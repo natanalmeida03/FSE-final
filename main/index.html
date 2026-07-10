@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Assistente ESP32</title>
+<style>
+  :root{
+    --bg:#101418; --panel:#181f26; --line:#2a343f;
+    --ink:#d7e0e8; --dim:#6b7a88;
+    --rec:#e5484d; --ok:#46c47c; --busy:#f0b429;
+  }
+  *{box-sizing:border-box;margin:0}
+  body{
+    background:var(--bg); color:var(--ink);
+    font-family:ui-monospace,'Cascadia Mono',Menlo,Consolas,monospace;
+    min-height:100vh; display:flex; flex-direction:column;
+    align-items:center; padding:20px 16px; gap:18px;
+  }
+  header{width:100%;max-width:420px;display:flex;justify-content:space-between;
+    align-items:baseline;border-bottom:1px solid var(--line);padding-bottom:10px}
+  header h1{font-size:14px;font-weight:600;letter-spacing:.12em;text-transform:uppercase}
+  #link{font-size:11px;color:var(--dim)}
+  #link.on{color:var(--ok)}
+
+  /* botao de gravacao estilo "talk switch" de bancada */
+  #rec{
+    width:150px;height:150px;border-radius:50%;
+    border:2px solid var(--line); background:var(--panel); color:var(--ink);
+    font:inherit;font-size:13px;letter-spacing:.08em;text-transform:uppercase;
+    cursor:pointer; position:relative; transition:border-color .2s, box-shadow .2s;
+    -webkit-tap-highlight-color:transparent;
+  }
+  #rec:disabled{opacity:.45;cursor:default}
+  body.listening #rec{border-color:var(--rec);
+    box-shadow:0 0 0 6px rgba(229,72,77,.12), 0 0 24px rgba(229,72,77,.35)}
+  body.listening #rec{animation:pulse 1.2s ease-in-out infinite}
+  @keyframes pulse{50%{box-shadow:0 0 0 12px rgba(229,72,77,.06),0 0 32px rgba(229,72,77,.5)}}
+  @media (prefers-reduced-motion:reduce){body.listening #rec{animation:none}}
+
+  #state{font-size:12px;color:var(--dim);letter-spacing:.1em;text-transform:uppercase}
+  body.listening #state{color:var(--rec)}
+  body.processing #state{color:var(--busy)}
+
+  #log{width:100%;max-width:420px;display:flex;flex-direction:column;gap:8px}
+  .entry{background:var(--panel);border:1px solid var(--line);border-radius:6px;
+    padding:10px 12px;font-size:13px;line-height:1.5}
+  .entry b{display:block;font-size:10px;letter-spacing:.14em;text-transform:uppercase;
+    color:var(--dim);margin-bottom:4px;font-weight:600}
+  .entry.reply{border-left:3px solid var(--ok)}
+  .entry.err{border-left:3px solid var(--rec);color:#f2a6a8}
+  #warn{max-width:420px;font-size:12px;color:var(--busy);line-height:1.5;display:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>FSE 2026.1</h1>
+  <span id="link">desconectado</span>
+</header>
+
+<button id="rec" disabled>Falar</button>
+<div id="state">iniciando…</div>
+<p id="warn"></p>
+<div id="log"></div>
+
+<script>
+const RECORD_MS = 5000;          // duracao fixa da gravacao (simples p/ comecar)
+const CHUNK = 16384;             // fatias binarias enviadas ao ESP32
+
+const $rec   = document.getElementById('rec');
+const $state = document.getElementById('state');
+const $link  = document.getElementById('link');
+const $log   = document.getElementById('log');
+const $warn  = document.getElementById('warn');
+
+let ws, recorder, chunks = [], mime = '';
+
+/* ---------- util ---------- */
+function setState(cls, txt){
+  document.body.className = cls;
+  $state.textContent = txt;
+  $rec.disabled = (cls !== '');
+}
+function addEntry(kind, label, text){
+  const d = document.createElement('div');
+  d.className = 'entry ' + kind;
+  d.innerHTML = '<b>' + label + '</b>';
+  d.appendChild(document.createTextNode(text));
+  $log.prepend(d);
+  while ($log.children.length > 6) $log.lastChild.remove();
+}
+
+/* ---------- WebSocket ---------- */
+function connect(){
+  ws = new WebSocket('ws://' + location.host + '/ws');
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => { $link.textContent = 'conectado'; $link.className = 'on';
+                      setState('', 'pronto'); };
+  ws.onclose = () => { $link.textContent = 'desconectado'; $link.className = '';
+                       setState('', 'sem conexão'); $rec.disabled = true;
+                       setTimeout(connect, 2000); };
+  ws.onmessage = ev => {
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    if (m.type === 'start_recording') startRecording(false); // botao fisico
+    if (m.type === 'transcript') addEntry('', 'você disse', m.text);
+    if (m.type === 'reply')      { addEntry('reply', 'resposta', m.text);
+                                   setState('', 'pronto'); }
+    if (m.type === 'error')      { addEntry('err', 'erro', m.text);
+                                   setState('', 'pronto'); }
+  };
+}
+function send(obj){ if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+/* ---------- gravacao ---------- */
+function pickMime(){
+  const opts = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
+  return opts.find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
+}
+
+async function startRecording(fromPage){
+  if (recorder && recorder.state === 'recording') return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+    $warn.style.display = 'block';
+    $warn.textContent = 'O navegador bloqueou o microfone porque a página está em ' +
+      'HTTP. No Chrome (Android), abra chrome://flags/#unsafely-treat-insecure-' +
+      'origin-as-secure, adicione http://' + location.host + ' e reinicie o navegador.';
+    send({type:'recording_cancelled'});
+    return;
+  }
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, sampleRate: 16000,
+               echoCancellation: true, noiseSuppression: true }
+    });
+    mime = pickMime();
+    recorder = new MediaRecorder(stream,
+      mime ? { mimeType: mime, audioBitsPerSecond: 24000 }
+           : { audioBitsPerSecond: 24000 });
+    if (!mime) mime = recorder.mimeType || 'audio/webm';
+    chunks = [];
+    recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    recorder.onstop = () => {
+      stream.getTracks().forEach(t => t.stop());
+      const blob = new Blob(chunks, { type: mime });
+      uploadAudio(blob);
+    };
+    recorder.start();
+    if (fromPage) send({type:'recording_started'});   // ESP acende o LED
+    setState('listening', 'gravando… (' + (RECORD_MS/1000) + 's)');
+    setTimeout(() => { if (recorder.state === 'recording') recorder.stop(); }, RECORD_MS);
+  }catch(err){
+    addEntry('err', 'microfone', 'Permissão negada ou indisponível: ' + err.message);
+    send({type:'recording_cancelled'});
+    setState('', 'pronto');
+  }
+}
+
+async function uploadAudio(blob){
+  setState('processing', 'enviando ' + Math.round(blob.size/1024) + ' kB…');
+  const buf = await blob.arrayBuffer();
+  send({type:'audio_start', mime: mime.split(';')[0], size: buf.byteLength});
+  for (let off = 0; off < buf.byteLength; off += CHUNK){
+    ws.send(buf.slice(off, off + CHUNK));
+  }
+  send({type:'audio_end'});
+  setState('processing', 'processando…');
+}
+
+$rec.addEventListener('click', () => startRecording(true));
+connect();
+</script>
+</body>
+</html>
