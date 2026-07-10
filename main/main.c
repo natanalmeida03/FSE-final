@@ -1,25 +1,4 @@
-/*
- * Assistente de voz ESP32-S3 — mic do celular via WebSocket
- * Versao HTTP (sem TLS) + AUTOMACAO POR VOZ controlando o LED RGB da placa
- * (WS2812 enderecavel, via componente led_strip/RMT)
- *
- * Dependencia (rodar UMA vez na pasta do projeto):
- *   idf.py add-dependency "espressif/led_strip^2.5.5"
- *
- * Fluxo:
- *   [botao fisico OU botao na pagina] -> celular grava (MediaRecorder)
- *   -> audio chega em chunks binarios via WS -> buffer em PSRAM
- *   -> Whisper (multipart/form-data) -> DeepSeek (JSON estruturado)
- *   -> ESP32 executa a acao (ex: led_on/led_off) e mostra a resposta no LCD
- *
- * LED: apagado = ocioso | aceso = ouvindo | piscando = processando
- *      Em repouso (ocioso), o LED obedece ao ultimo comando de voz.
- *
- * IMPORTANTE (IDF v5.3): o limite de headers e via Kconfig, nao via struct.
- * No sdkconfig (ou menuconfig -> Component config -> HTTP Server):
- *   CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
- *   CONFIG_HTTPD_MAX_URI_LEN=512
- */
+
 #include <string.h>
 #include <stdlib.h>
 #include <sys/param.h>
